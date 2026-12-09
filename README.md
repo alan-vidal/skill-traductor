@@ -32,7 +32,7 @@ bunx skills add alan-vidal/skill-traductor --skill skill-traductor
 
 ```text
 skill-traductor/
-├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v2.0)
+├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v1.0.0)
 ├── scripts/
 │   └── translate-tools.ts                # CLI Bun: check-gitignore, plan, fix-links, verify, update-manifest
 ├── references/

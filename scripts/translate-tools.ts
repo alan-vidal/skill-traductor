@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * scripts/translate-tools.ts (v2.0)
+ * scripts/translate-tools.ts (v1.0.0)
  * Utilidad CLI exclusiva para Bun que apoya a skill-traductor (SKILL.md):
  *   1. check-gitignore -> Verifica que .gitignore excluya carpetas locales de skills/locks
  *   2. plan            -> Detecta archivos nuevos/modificados, framework i18n y cambios en GLOSSARY.md
