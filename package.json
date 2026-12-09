@@ -1,0 +1,9 @@
+{
+  "name": "agent-translate",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test"
+  }
+}
