@@ -1,6 +1,6 @@
 ---
 name: author-voice-profile
-description: Aplica el tono, ritmo, estructura y estilo de escritura del autor en textos redactados o traducidos para lectores humanos. Úsese antes del pulido final en agent-translate.
+description: Aplica el tono, ritmo, estructura y estilo de escritura del autor en textos redactados o traducidos para lectores humanos. Úsese antes del pulido final en skill-traductor.
 ---
 
 # Perfil de Voz del Autor

@@ -7,7 +7,7 @@ const SCRIPT_PATH = resolve(import.meta.dir, "../scripts/translate-tools.ts");
 const tempDirs: string[] = [];
 
 function createTempRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "agent-translate-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "skill-traductor-test-"));
   tempDirs.push(dir);
   return dir;
 }

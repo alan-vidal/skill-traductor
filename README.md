@@ -1,4 +1,4 @@
-# agent-translate (`skill-traductor`)
+# skill-traductor
 
 Skill reutilizable para agentes de IA (Antigravity, Claude Code, Codex, Cursor, OpenCode, Windsurf) especializada en la traducción, verificación y pulido de documentación en Markdown (`*.md` y `*.mdx`) entre **Español Latinoamericano (`es-419`)** e **Inglés** (`en-US` neutro por defecto, `en-GB` bajo solicitud explícita), apoyada por una herramienta CLI determinista escrita para **Bun**.
 
@@ -15,13 +15,13 @@ Skill reutilizable para agentes de IA (Antigravity, Claude Code, Codex, Cursor, 
 Instala la skill **localmente** en el repositorio donde vas a traducir documentación (sin `-g` / `--global`):
 
 ```bash
-bunx skills add https://github.com/alan-vidal/skill-traductor --skill agent-translate
+bunx skills add https://github.com/alan-vidal/skill-traductor --skill skill-traductor
 ```
 
 También puedes usar el identificador corto de GitHub:
 
 ```bash
-bunx skills add alan-vidal/skill-traductor --skill agent-translate
+bunx skills add alan-vidal/skill-traductor --skill skill-traductor
 ```
 
 > **Nota sobre `.gitignore`:** Al iniciar el flujo, el agente ejecuta `check-gitignore` para verificar que las carpetas locales de skills (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.opencode/`, `.skills/`, `.windsurf/`) y `skills-lock.json` estén ignoradas antes de instalar o modificar archivos.

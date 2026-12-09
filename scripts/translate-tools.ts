@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * scripts/translate-tools.ts (v2.0)
- * Utilidad CLI exclusiva para Bun que apoya a agent-translate (SKILL.md):
+ * Utilidad CLI exclusiva para Bun que apoya a skill-traductor (SKILL.md):
  *   1. check-gitignore -> Verifica que .gitignore excluya carpetas locales de skills/locks
  *   2. plan            -> Detecta archivos nuevos/modificados, framework i18n y cambios en GLOSSARY.md
  *   3. fix-links       -> Repara rutas relativas (inline, referencia, HTML img/source/a e imports MDX)
@@ -817,7 +817,7 @@ async function cmdCheckGitignore(flags: Record<string, string | boolean>) {
         : rawContent.length > 0
           ? "\n"
           : "";
-    const block = `${separator}# Local AI skills & lockfiles (agent-translate)\n${missing.join("\n")}\n`;
+    const block = `${separator}# Local AI skills & lockfiles (skill-traductor)\n${missing.join("\n")}\n`;
     await Bun.write(filePath, rawContent + block);
   }
 

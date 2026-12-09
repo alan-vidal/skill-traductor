@@ -75,4 +75,4 @@ Completa o ajusta las reglas específicas de este repositorio:
 
 | Fecha        | Cambio realizado           | Aprobado por | Motivo                                             |
 | ------------ | -------------------------- | ------------ | -------------------------------------------------- |
-| `YYYY-MM-DD` | Creación del glosario base | `[Nombre]`   | Inicialización del repositorio con `agent-translate`. |
+| `YYYY-MM-DD` | Creación del glosario base | `[Nombre]`   | Inicialización del repositorio con `skill-traductor`. |
