@@ -26,6 +26,21 @@ bunx skills add alan-vidal/skill-traductor --skill skill-traductor
 
 > **Nota sobre `.gitignore`:** Al iniciar el flujo, el agente ejecuta `check-gitignore` para verificar que las carpetas locales de skills (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.opencode/`, `.skills/`, `.windsurf/`) y `skills-lock.json` estén ignoradas antes de instalar o modificar archivos.
 
+### Actualizar la Skill
+
+Cuando haya una nueva versión publicada en el repositorio origen, puedes revisar si tu repositorio destino tiene actualizaciones pendientes y aplicarlas desde su raíz con:
+
+```bash
+# 1. Verifica si hay actualizaciones disponibles para las skills instaladas
+bunx skills check
+
+# 2. Actualiza únicamente skill-traductor a la última versión
+bunx skills update skill-traductor
+```
+
+- `bunx skills check` compara la versión registrada localmente (en `skills-lock.json`) contra el repositorio remoto sin modificar archivos.
+- `bunx skills update skill-traductor` descarga e instala la versión más reciente de la skill en las carpetas de agentes configuradas. Si quieres actualizar todas las skills instaladas a la vez, ejecuta `bunx skills update`.
+
 ---
 
 ## Qué Incluye la Skill
@@ -34,12 +49,14 @@ bunx skills add alan-vidal/skill-traductor --skill skill-traductor
 skill-traductor/
 ├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v1.0.0)
 ├── scripts/
+│   ├── bump-version.ts                   # CLI Bun para actualizar versión SemVer en los archivos del repo
 │   └── translate-tools.ts                # CLI Bun: check-gitignore, plan, fix-links, verify, update-manifest
 ├── references/
 │   ├── GLOSSARY.template.md              # Plantilla base de glosario terminológico para repos destino
 │   ├── audience-and-style.md             # Reglas embebidas de variantes (en-US/en-GB/es-419) y pulido (Humano/LLM)
 │   └── voice-profile.template.md         # Plantilla para generar voice-profile/SKILL.md (Modo C)
 ├── tests/
+│   ├── bump-version.test.ts              # Suite de pruebas para el bump de versión
 │   └── translate-tools.test.ts           # Suite de pruebas automatizadas con bun test
 └── package.json
 ```
@@ -54,9 +71,9 @@ Una vez instalada la skill, puedes pedirle al agente que trabaje en cualquiera d
 Flujo incremental controlado por **2 compuertas humanas (Gates)**:
 
 - **Fase 0 (Inspección y Plan):**
-  - Detecta si el repositorio usa un framework i18n (`docusaurus`, `astro`, `vitepress`, `nextra`, `hugo`, `i18n/`, `locales/`).
-  - Audita `.gitignore` y calcula archivos `NEW`, `MODIFIED` o `SKIPPED (unchanged)` usando hashes SHA-256 en `.translate-manifest.json`.
-  - Si no existe `GLOSSARY.md` en la raíz del repo destino, propone crearlo desde [`references/GLOSSARY.template.md`](references/GLOSSARY.template.md).
+  - Detecta si el repositorio usa un framework i18n (`docusaurus`, `astro`, `vitepress`, `nextra`, `hugo`, `i18n/`, `locales/`) y sugiere la estructura destino (`i18nSuggestions`).
+  - Audita `.gitignore` y calcula archivos `NEW`, `MODIFIED`, `TARGET_MISSING`, `TARGET_MODIFIED` o `SKIPPED (unchanged)` usando hashes SHA-256 en `.translate-manifest.json` (excluyendo `en/` y `es/` automáticamente salvo que se pidan en `--roots`).
+  - Si no existe `GLOSSARY.md` en la raíz del repo destino, propone crearlo con `init-glossary`.
 - **Gate 1 (Alcance, Glosario y Git):**
   - El humano aprueba las carpetas/archivos exactos, audiencia por ruta (`Humano` vs. `LLM`), dirección/variante (`en-US` o `en-GB`), si se traducen comentarios en bloques de código (`false` por defecto), política de `.translate-manifest.json` y altas al glosario.
 - **Fase 1 (Traducción, Pulido y QA por Lotes):**
@@ -73,7 +90,7 @@ Audita pares origen/destino ya traducidos sin sobrescribir archivos hasta recibi
 - Evalúa 5 dimensiones: **Fidelidad**, **Glosario**, **Variante**, **Audiencia** e **Integridad técnica**, entregando un informe por severidad (`Crítico`, `Moderado`, `Estilístico`).
 
 ### 3. Modo C — Calibrar Skill de Voz Personal
-Analiza entre 3 y 5 muestras redactadas íntegramente por el autor para generar `voice-profile/SKILL.md` en el repositorio destino (usando [`references/voice-profile.template.md`](references/voice-profile.template.md)), capturando registro, persona gramatical, ritmo y léxico propio.
+Analiza entre 3 y 5 muestras redactadas íntegramente por el autor para generar `.skills/voice-profile/SKILL.md` en el repositorio destino (usando [`references/voice-profile.template.md`](references/voice-profile.template.md)), capturando registro, persona gramatical, ritmo y léxico propio.
 
 ---
 
@@ -96,9 +113,10 @@ Todos los subcomandos aceptan `--repo <ruta>` (por defecto `.`) para operar desd
 | Comando | Propósito | Ejemplo |
 | --- | --- | --- |
 | `check-gitignore` | Verifica/escribe exclusiones de carpetas de skills y opcionalmente `.translate-manifest.json` (`--ignore-manifest`). | `bun run scripts/translate-tools.ts check-gitignore --repo . [--write]` |
-| `plan` | Detecta framework i18n, cambios en `GLOSSARY.md` y archivos `NEW`/`MODIFIED`/`SKIPPED`. | `bun run scripts/translate-tools.ts plan --repo . --roots docs [--force]` |
-| `fix-links` | Recalcula rutas relativas de assets, HTML `<img>`/`<source>`/`<a>`, referencias e imports MDX manteniendo enlaces espejo Markdown. | `bun run scripts/translate-tools.ts fix-links --repo . --source docs/a.md --target en/docs/a.md --roots docs --write` |
-| `verify` | Valida bloques de código (`--allow-comment-diff`), imports MDX, _frontmatter_, DNT, términos `Evitar` (`--strict-glossary`) y rutas *batch-aware*. | `bun run scripts/translate-tools.ts verify --repo . --source docs/a.md --target en/docs/a.md --roots docs` |
+| `init-glossary` | Crea `GLOSSARY.md` en el repositorio destino a partir de `references/GLOSSARY.template.md`. | `bun run scripts/translate-tools.ts init-glossary --repo . [--force]` |
+| `plan` | Detecta framework i18n, cambios en `GLOSSARY.md` y archivos `NEW`/`MODIFIED`/`TARGET_MISSING`/`TARGET_MODIFIED`/`SKIPPED`. | `bun run scripts/translate-tools.ts plan --repo . --roots docs [--exclude tmp] [--force]` |
+| `fix-links` | Recalcula rutas relativas de assets, HTML `<img>`/`<source>`/`<a>`, referencias e imports/exports MDX (incluidos componentes multilínea) manteniendo enlaces espejo Markdown. | `bun run scripts/translate-tools.ts fix-links --repo . --source docs/a.md --target en/docs/a.md --roots docs --write` |
+| `verify` | Valida bloques de código (`--allow-comment-diff`), imports MDX, claves y valores protegidos de _frontmatter_, DNT, términos `Evitar` (`--strict-glossary`) y rutas *batch-aware* (`--all` para auditar todo el manifiesto). | `bun run scripts/translate-tools.ts verify --repo . --source docs/a.md --target en/docs/a.md --roots docs` |
 | `update-manifest` | Registra hashes SHA-256 ordenados alfabéticamente y `glossaryHash` en `.translate-manifest.json`. | `bun run scripts/translate-tools.ts update-manifest --repo . --source docs/a.md --en en/docs/a.md` |
 
 ---
@@ -109,4 +127,25 @@ Ejecuta la suite de pruebas del CLI con Bun:
 
 ```bash
 bun test
+```
+
+### Versionado y Publicación (Release)
+
+Para incrementar de forma sincronizada la versión SemVer en `package.json`, `SKILL.md`, `README.md` y `scripts/translate-tools.ts`, ejecuta:
+
+```bash
+# Vista previa sin modificar archivos
+bun run bump patch --dry-run
+
+# Aplicar bump (patch | minor | major)
+bun run bump patch
+```
+
+Después de verificar los cambios y correr `bun test`, crea el commit y el tag (`vX.Y.Z`) para disparar el workflow de release en GitHub (`.github/workflows/release.yml`):
+
+```bash
+git add package.json SKILL.md README.md scripts/translate-tools.ts
+git commit -m "chore(release): vX.Y.Z"
+git tag vX.Y.Z
+git push && git push --tags
 ```
