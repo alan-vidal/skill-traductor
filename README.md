@@ -49,16 +49,11 @@ bunx skills update skill-traductor
 skill-traductor/
 ├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v1.1.0)
 ├── scripts/
-│   ├── bump-version.ts                   # CLI Bun para actualizar versión SemVer en los archivos del repo
-│   └── translate-tools.ts                # CLI Bun: check-gitignore, plan, fix-links, verify, update-manifest
-├── references/
-│   ├── GLOSSARY.template.md              # Plantilla base de glosario terminológico para repos destino
-│   ├── audience-and-style.md             # Reglas embebidas de variantes (en-US/en-GB/es-419) y pulido (Humano/LLM)
-│   └── voice-profile.template.md         # Plantilla para generar voice-profile/SKILL.md (Modo C)
-├── tests/
-│   ├── bump-version.test.ts              # Suite de pruebas para el bump de versión
-│   └── translate-tools.test.ts           # Suite de pruebas automatizadas con bun test
-└── package.json
+│   └── translate-tools.ts                # CLI Bun: check-gitignore, init-glossary, plan, fix-links, verify, update-manifest
+└── references/
+    ├── GLOSSARY.template.md              # Plantilla base de glosario terminológico para repos destino
+    ├── audience-and-style.md             # Reglas embebidas de variantes (en-US/en-GB/es-419) y pulido (Humano/LLM)
+    └── voice-profile.template.md         # Plantilla para generar voice-profile/SKILL.md (Modo C)
 ```
 
 ---
@@ -118,34 +113,3 @@ Todos los subcomandos aceptan `--repo <ruta>` (por defecto `.`) para operar desd
 | `fix-links` | Recalcula rutas relativas de assets, HTML `<img>`/`<source>`/`<a>`, referencias e imports/exports MDX (incluidos componentes multilínea) manteniendo enlaces espejo Markdown. | `bun run scripts/translate-tools.ts fix-links --repo . --source docs/a.md --target en/docs/a.md --roots docs --write` |
 | `verify` | Valida bloques de código (`--allow-comment-diff`), imports MDX, claves y valores protegidos de _frontmatter_, DNT, términos `Evitar` (`--strict-glossary`) y rutas *batch-aware* (`--all` para auditar todo el manifiesto). | `bun run scripts/translate-tools.ts verify --repo . --source docs/a.md --target en/docs/a.md --roots docs` |
 | `update-manifest` | Registra hashes SHA-256 ordenados alfabéticamente y `glossaryHash` en `.translate-manifest.json`. | `bun run scripts/translate-tools.ts update-manifest --repo . --source docs/a.md --en en/docs/a.md` |
-
----
-
-## Desarrollo y Pruebas
-
-Ejecuta la suite de pruebas del CLI con Bun:
-
-```bash
-bun test
-```
-
-### Versionado y Publicación (Release)
-
-Para incrementar de forma sincronizada la versión SemVer en `package.json`, `SKILL.md`, `README.md` y `scripts/translate-tools.ts`, ejecuta:
-
-```bash
-# Vista previa sin modificar archivos
-bun run bump patch --dry-run
-
-# Aplicar bump (patch | minor | major)
-bun run bump patch
-```
-
-Después de verificar los cambios y correr `bun test`, crea el commit y el tag (`vX.Y.Z`) para disparar el workflow de release en GitHub (`.github/workflows/release.yml`):
-
-```bash
-git add package.json SKILL.md README.md scripts/translate-tools.ts
-git commit -m "chore(release): vX.Y.Z"
-git tag vX.Y.Z
-git push && git push --tags
-```
