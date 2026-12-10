@@ -47,7 +47,7 @@ bunx skills update skill-traductor
 
 ```text
 skill-traductor/
-├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v1.0.0)
+├── SKILL.md                              # Flujo principal y reglas no negociables del agente (v1.1.0)
 ├── scripts/
 │   ├── bump-version.ts                   # CLI Bun para actualizar versión SemVer en los archivos del repo
 │   └── translate-tools.ts                # CLI Bun: check-gitignore, plan, fix-links, verify, update-manifest
