@@ -3,10 +3,11 @@
  * scripts/translate-tools.ts (v1.0.0)
  * Utilidad CLI exclusiva para Bun que apoya a skill-traductor (SKILL.md):
  *   1. check-gitignore -> Verifica que .gitignore excluya carpetas locales de skills/locks
- *   2. plan            -> Detecta archivos nuevos/modificados, framework i18n y cambios en GLOSSARY.md
- *   3. fix-links       -> Repara rutas relativas (inline, referencia, HTML img/source/a e imports MDX)
- *   4. verify          -> Verifica código ejecutable, imports MDX, frontmatter, DNT, términos prohibidos y rutas
- *   5. update-manifest -> Registra hashes SHA-256 ordenados y glossaryHash tras aprobación final
+ *   2. init-glossary   -> Crea GLOSSARY.md en el repo destino desde la plantilla base
+ *   3. plan            -> Detecta archivos nuevos/modificados/destino, framework i18n y cambios en GLOSSARY.md
+ *   4. fix-links       -> Repara rutas relativas (inline, referencia, HTML img/source/a e imports/exports MDX)
+ *   5. verify          -> Verifica código ejecutable, imports MDX, frontmatter, DNT, términos prohibidos y rutas (--all para lotes)
+ *   6. update-manifest -> Registra hashes SHA-256 ordenados y glossaryHash tras aprobación final
  */
 
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -23,23 +24,14 @@ import {
 const MANIFEST_FILE = ".translate-manifest.json";
 const DEFAULT_GLOSSARY = "GLOSSARY.md";
 const MARKDOWN_EXTS = new Set([".md", ".mdx"]);
-const ASSET_EXTS = new Set([
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".webp",
-  ".svg",
-  ".avif",
-  ".ico",
-  ".pdf",
-  ".mp4",
-  ".webm",
-  ".mp3",
-  ".wav",
-  ".csv",
-  ".zip",
+const PROTECTED_FRONTMATTER_KEYS = new Set([
+  "id",
+  "slug",
+  "tags",
+  "sidebar_position",
+  "permalink",
 ]);
+const DEFAULT_TRANSLATION_OUTPUT_DIRS = ["en", "es"];
 const REQUIRED_GITIGNORE_PATTERNS = [
   ".agents/",
   ".claude/",
@@ -97,14 +89,24 @@ export interface CodeBlock {
 // --- Utilidades generales ---
 
 export function parseArgs(argv: string[]) {
-  const [command, ...rest] = argv;
+  const [first, ...restRaw] = argv;
+  let command = first;
+  let rest = restRaw;
+  if (first && first.startsWith("-")) {
+    command = undefined;
+    rest = argv;
+  }
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
-    if (token.startsWith("--")) {
+    if (token === "-h" || token === "--help") {
+      flags.help = true;
+    } else if (token === "-v" || token === "--version") {
+      flags.version = true;
+    } else if (token.startsWith("--")) {
       const key = token.slice(2);
       const next = rest[i + 1];
-      if (!next || next.startsWith("--")) {
+      if (!next || next.startsWith("-")) {
         flags[key] = true;
       } else {
         flags[key] = next;
@@ -161,9 +163,14 @@ function sortManifestFiles(
   return sorted;
 }
 
-function walkMarkdown(targetPath: string, results: string[] = []): string[] {
-  const abs = resolve(targetPath);
+function walkMarkdown(
+  targetPath: string,
+  results: string[] = [],
+  excludedAbsDirs: Set<string> = new Set(),
+): string[] {
+  const abs = normalize(resolve(targetPath));
   if (!existsSync(abs)) return results;
+  if (excludedAbsDirs.has(abs)) return results;
   const stat = statSync(abs);
   if (stat.isFile()) {
     if (MARKDOWN_EXTS.has(extname(abs).toLowerCase())) results.push(abs);
@@ -171,7 +178,7 @@ function walkMarkdown(targetPath: string, results: string[] = []): string[] {
   }
   for (const entry of readdirSync(abs)) {
     if (entry.startsWith(".") || entry === "node_modules") continue;
-    walkMarkdown(join(abs, entry), results);
+    walkMarkdown(join(abs, entry), results, excludedAbsDirs);
   }
   return results;
 }
@@ -182,6 +189,26 @@ function toPosix(p: string): string {
 
 function detectI18nMarkers(repoRoot: string): string[] {
   return I18N_MARKERS.filter((marker) => existsSync(join(repoRoot, marker)));
+}
+
+function suggestI18nTargetPatterns(markers: string[]): Record<string, string> {
+  const suggestions: Record<string, string> = {};
+  for (const marker of markers) {
+    if (marker.startsWith("docusaurus.config")) {
+      suggestions[marker] = "i18n/<lang>/docusaurus-plugin-content-docs/current/<ruta>";
+    } else if (marker.startsWith("astro.config")) {
+      suggestions[marker] = "src/content/docs/<lang>/<ruta> (o <lang>/<ruta>)";
+    } else if (marker.startsWith(".vitepress/")) {
+      suggestions[marker] = "<lang>/<ruta>";
+    } else if (marker.startsWith("next.config")) {
+      suggestions[marker] = "<ruta>.<lang>.mdx (Nextra) o <lang>/<ruta>";
+    } else if (marker.startsWith("hugo.")) {
+      suggestions[marker] = "content/<lang>/<ruta> (o <ruta>.<lang>.md)";
+    } else if (marker === "i18n" || marker === "locales") {
+      suggestions[marker] = `${marker}/<lang>/<ruta>`;
+    }
+  }
+  return suggestions;
 }
 
 function isExternalOrRootHref(href: string): boolean {
@@ -292,6 +319,10 @@ function recalculateHref(
 
 // --- Parsers de Markdown / MDX y comentarios en bloques de código ---
 
+export function stripFrontmatter(content: string): string {
+  return content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+}
+
 export function extractFrontmatterKeys(content: string): string[] {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return [];
@@ -301,6 +332,38 @@ export function extractFrontmatterKeys(content: string): string[] {
     if (keyMatch) keys.push(keyMatch[1]);
   }
   return keys.sort();
+}
+
+export function extractFrontmatterProtectedValues(
+  content: string,
+): Record<string, string> {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return {};
+  const result: Record<string, string> = {};
+  const lines = match[1].split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const keyMatch = lines[i].match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!keyMatch) continue;
+    const [, key, rawVal] = keyMatch;
+    if (!PROTECTED_FRONTMATTER_KEYS.has(key)) continue;
+
+    let val = rawVal.trim();
+    if (!val) {
+      const listItems: string[] = [];
+      let j = i + 1;
+      while (j < lines.length && /^\s+-\s+/.test(lines[j])) {
+        listItems.push(lines[j].trim());
+        j++;
+      }
+      if (listItems.length > 0) {
+        val = listItems.join(" | ");
+        i = j - 1;
+      }
+    }
+    result[key] = val;
+  }
+  return result;
 }
 
 export function extractFencedCodeBlocks(content: string): {
@@ -443,7 +506,10 @@ function detectCommentStyle(lang: string): CommentStyle {
   return "unknown";
 }
 
-export function extractExecutableSignature(block: CodeBlock): {
+export function extractExecutableSignature(
+  block: CodeBlock,
+  allowTitleDiff = false,
+): {
   style: CommentStyle;
   signature: string;
 } {
@@ -559,22 +625,29 @@ export function extractExecutableSignature(block: CodeBlock): {
     }
   }
 
+  const normalizedOpenLine = allowTitleDiff
+    ? block.openLine
+        .trim()
+        .replace(/\s+title=(?:"[^"]*"|'[^']*')/g, "")
+        .trim()
+    : block.openLine.trim();
+
   return {
     style,
     signature: [
-      block.openLine.trim(),
+      normalizedOpenLine,
       ...executableLines,
       block.closeLine.trim(),
     ].join("\n"),
   };
 }
 
-function normalizeMdxImportExport(line: string, baseDir: string): string {
-  const trimmed = line.trim();
-  const match = trimmed.match(
+function normalizeMdxImportExport(statement: string, baseDir: string): string {
+  const collapsed = statement.replace(/\s+/g, " ").trim();
+  const match = collapsed.match(
     /^((?:import|export)\s+[\s\S]*?\s+from\s+)(["'])(\.\.?\/[^"']+)\2(.*)$/,
   );
-  if (!match) return trimmed;
+  if (!match) return collapsed;
   const [, prefix, quote, relPath, suffix] = match;
   const resolved = toPosix(resolve(baseDir, relPath));
   return `${prefix}${quote}${resolved}${quote}${suffix}`;
@@ -584,15 +657,32 @@ function extractMdxImportsExports(
   content: string,
   baseDir: string,
 ): { normalized: string[]; relativePaths: string[] } {
-  const stripped = stripFencedCode(content);
+  const stripped = stripFencedCode(stripFrontmatter(content));
   const normalized: string[] = [];
   const relativePaths: string[] = [];
+  const lines = stripped.split(/\r?\n/);
 
-  for (const rawLine of stripped.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
     if (!/^(import|export)\s+/.test(trimmed)) continue;
-    normalized.push(normalizeMdxImportExport(trimmed, baseDir));
-    const relMatch = trimmed.match(/\s+from\s+["'](\.\.?\/[^"']+)["']/);
+
+    let stmt = trimmed;
+    const isSingleLineSideEffect = /^import\s+["'][^"']+["'];?$/.test(stmt);
+    const hasFromClause = /\sfrom\s+["'][^"']+["']/.test(stmt);
+
+    if (!isSingleLineSideEffect && !hasFromClause && !stmt.endsWith(";")) {
+      while (i + 1 < lines.length) {
+        i++;
+        const nextLine = lines[i].trim();
+        stmt += " " + nextLine;
+        if (/\sfrom\s+["'][^"']+["']/.test(stmt) || nextLine.endsWith(";")) {
+          break;
+        }
+      }
+    }
+
+    normalized.push(normalizeMdxImportExport(stmt, baseDir));
+    const relMatch = stmt.match(/\sfrom\s+["'](\.\.?\/[^"']+)["']/);
     if (relMatch) relativePaths.push(relMatch[1]);
   }
   return { normalized, relativePaths };
@@ -672,7 +762,7 @@ export async function extractGlossaryRules(glossaryPath: string): Promise<{
 
   const dntTerms: string[] = [];
   const dntMatch = text.match(
-    /##\s*1\.\s*Términos DNT[\s\S]*?(?=\n##\s*2\.|$)/i,
+    /##\s*(?:1\.\s*)?Términos DNT[\s\S]*?(?=\n##\s|$)/i,
   );
   if (dntMatch) {
     for (const line of dntMatch[0].split(/\r?\n/)) {
@@ -694,7 +784,7 @@ export async function extractGlossaryRules(glossaryPath: string): Promise<{
 
   const forbiddenTerms: string[] = [];
   const mappingMatch = text.match(
-    /##\s*2\.\s*Mapeo Terminológico[\s\S]*?(?=\n##\s*3\.|$)/i,
+    /##\s*(?:2\.\s*)?Mapeo Terminológico[\s\S]*?(?=\n##\s|$)/i,
   );
   if (mappingMatch) {
     for (const line of mappingMatch[0].split(/\r?\n/)) {
@@ -709,7 +799,7 @@ export async function extractGlossaryRules(glossaryPath: string): Promise<{
       }
       const avoidCell = cells[3];
       if (!isPlaceholderCell(avoidCell)) {
-        for (const candidate of avoidCell.split(/[,;/]/).map((s) => s.trim())) {
+        for (const candidate of avoidCell.split(/[,;]/).map((s) => s.trim())) {
           for (const term of stripBackticks(candidate)) {
             if (!isPlaceholderCell(term) && term.length >= 2) {
               forbiddenTerms.push(term);
@@ -721,7 +811,7 @@ export async function extractGlossaryRules(glossaryPath: string): Promise<{
   }
 
   const falseFriendsMatch = text.match(
-    /##\s*3\.\s*Falsos Amigos[\s\S]*?(?=\n##\s*4\.|$)/i,
+    /##\s*(?:3\.\s*)?Falsos Amigos[\s\S]*?(?=\n##\s|$)/i,
   );
   if (falseFriendsMatch) {
     for (const line of falseFriendsMatch[0].split(/\r?\n/)) {
@@ -736,7 +826,7 @@ export async function extractGlossaryRules(glossaryPath: string): Promise<{
       }
       const avoidCell = cells[2];
       if (!isPlaceholderCell(avoidCell)) {
-        for (const candidate of avoidCell.split(/[,;/]/).map((s) => s.trim())) {
+        for (const candidate of avoidCell.split(/[,;]/).map((s) => s.trim())) {
           for (const term of stripBackticks(candidate)) {
             if (!isPlaceholderCell(term) && term.length >= 2) {
               forbiddenTerms.push(term);
@@ -758,7 +848,7 @@ function escapeRegExp(str: string): string {
 }
 
 function stripProseOnly(content: string): string {
-  const withoutFences = stripFencedCode(content);
+  const withoutFences = stripFencedCode(stripFrontmatter(content));
   return withoutFences
     .split(/\r?\n/)
     .map((line) =>
@@ -770,11 +860,24 @@ function stripProseOnly(content: string): string {
     .join("\n");
 }
 
-function containsTerm(haystack: string, term: string, caseInsensitive = false): boolean {
+function stripDntSearchSurface(content: string): string {
+  return stripFencedCode(stripFrontmatter(content)).replace(
+    /https?:\/\/[^\s)>\]"']+/gi,
+    " ",
+  );
+}
+
+function containsTerm(
+  haystack: string,
+  term: string,
+  caseInsensitive = false,
+): boolean {
   const flags = caseInsensitive ? "i" : "";
-  const isWord = /^[A-Za-z0-9_]+$/.test(term);
-  if (isWord) {
-    return new RegExp(`\\b${escapeRegExp(term)}\\b`, flags).test(haystack);
+  if (/^[A-Za-z0-9_.-]+$/.test(term)) {
+    return new RegExp(
+      `(?<![A-Za-z0-9_.-])${escapeRegExp(term)}(?![A-Za-z0-9_.-])`,
+      flags,
+    ).test(haystack);
   }
   return caseInsensitive
     ? haystack.toLowerCase().includes(term.toLowerCase())
@@ -841,14 +944,74 @@ async function cmdCheckGitignore(flags: Record<string, string | boolean>) {
   if (!ok) process.exit(2);
 }
 
-// --- Subcomando 2: plan (detección incremental + i18n + glossaryHash) ---
+// --- Subcomando 2: init-glossary ---
+
+async function cmdInitGlossary(flags: Record<string, string | boolean>) {
+  const repoRoot = resolve(String(flags.repo || process.cwd()));
+  const targetPath = resolveInRepo(
+    repoRoot,
+    String(flags.glossary || DEFAULT_GLOSSARY),
+  );
+  const force = Boolean(flags.force);
+  const templatePath = resolve(
+    import.meta.dir,
+    "../references/GLOSSARY.template.md",
+  );
+
+  if (!existsSync(templatePath)) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: `No se encontró la plantilla en ${templatePath}`,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
+
+  if (existsSync(targetPath) && !force) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          skipped: true,
+          glossary: toPosix(relative(repoRoot, targetPath)),
+          error: "GLOSSARY.md ya existe. Usa --force para sobrescribir.",
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(2);
+  }
+
+  const templateContent = await Bun.file(templatePath).text();
+  await Bun.write(targetPath, templateContent);
+
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        mode: force ? "OVERWRITTEN" : "CREATED",
+        glossary: toPosix(relative(repoRoot, targetPath)),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+// --- Subcomando 3: plan (detección incremental + destino + i18n + glossaryHash) ---
 
 async function cmdPlan(flags: Record<string, string | boolean>) {
   const repoRoot = resolve(String(flags.repo || process.cwd()));
   const rootsRaw = String(flags.roots || "");
   if (!rootsRaw) {
     console.error(
-      "Uso: bun run scripts/translate-tools.ts plan --roots docs,prompts [--repo .] [--glossary GLOSSARY.md] [--manifest .translate-manifest.json] [--force]",
+      "Uso: bun run scripts/translate-tools.ts plan --roots docs,prompts [--repo .] [--glossary GLOSSARY.md] [--manifest .translate-manifest.json] [--exclude dir1,dir2] [--force]",
     );
     process.exit(1);
   }
@@ -867,10 +1030,31 @@ async function cmdPlan(flags: Record<string, string | boolean>) {
     .split(",")
     .map((r) => r.trim())
     .filter(Boolean)
-    .map((r) => resolveInRepo(repoRoot, r));
+    .map((r) => normalize(resolveInRepo(repoRoot, r)));
 
-  const files = [...new Set(roots.flatMap((r) => walkMarkdown(r)))].sort();
-  const summary: Array<{ file: string; status: string }> = [];
+  const excludedAbsDirs = new Set<string>();
+  for (const outDir of DEFAULT_TRANSLATION_OUTPUT_DIRS) {
+    const absOut = normalize(resolve(repoRoot, outDir));
+    const explicitlyRequested = roots.some(
+      (r) => r === absOut || r.startsWith(absOut + "/") || r.startsWith(absOut + "\\"),
+    );
+    if (!explicitlyRequested) {
+      excludedAbsDirs.add(absOut);
+    }
+  }
+  if (flags.exclude) {
+    for (const ex of String(flags.exclude)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      excludedAbsDirs.add(normalize(resolveInRepo(repoRoot, ex)));
+    }
+  }
+
+  const files = [
+    ...new Set(roots.flatMap((r) => walkMarkdown(r, [], excludedAbsDirs))),
+  ].sort();
+  const summary: Array<{ file: string; status: string; detail?: string }> = [];
 
   for (const absFile of files) {
     const rel = toPosix(relative(repoRoot, absFile));
@@ -884,7 +1068,39 @@ async function cmdPlan(flags: Record<string, string | boolean>) {
     } else if (prev.sourceHash !== currentHash) {
       summary.push({ file: rel, status: "MODIFIED" });
     } else {
-      summary.push({ file: rel, status: "SKIPPED (unchanged)" });
+      const targetChecks: Array<{ path?: string; hash?: string }> = [];
+      if (prev.enPath) targetChecks.push({ path: prev.enPath, hash: prev.enHash });
+      if (prev.esPath) targetChecks.push({ path: prev.esPath, hash: prev.esHash });
+
+      let targetIssue: { status: string; detail: string } | null = null;
+      for (const tc of targetChecks) {
+        if (!tc.path) continue;
+        const absTgt = resolveInRepo(repoRoot, tc.path);
+        if (!existsSync(absTgt)) {
+          targetIssue = {
+            status: "TARGET_MISSING",
+            detail: `Falta traducción registrada en ${tc.path}`,
+          };
+          break;
+        }
+        if (tc.hash && (await sha256File(absTgt)) !== tc.hash) {
+          targetIssue = {
+            status: "TARGET_MODIFIED",
+            detail: `Traducción editada manualmente en ${tc.path}`,
+          };
+          break;
+        }
+      }
+
+      if (targetIssue) {
+        summary.push({
+          file: rel,
+          status: targetIssue.status,
+          detail: targetIssue.detail,
+        });
+      } else {
+        summary.push({ file: rel, status: "SKIPPED (unchanged)" });
+      }
     }
   }
 
@@ -911,12 +1127,14 @@ async function cmdPlan(flags: Record<string, string | boolean>) {
   }
 
   const i18nDetected = detectI18nMarkers(repoRoot);
+  const i18nSuggestions = suggestI18nTargetPatterns(i18nDetected);
 
   console.log(
     JSON.stringify(
       {
         repo: repoRoot,
         i18nDetected,
+        ...(Object.keys(i18nSuggestions).length > 0 ? { i18nSuggestions } : {}),
         total: summary.length,
         pending,
         skipped,
@@ -952,6 +1170,20 @@ async function cmdFixLinks(flags: Record<string, string | boolean>) {
 
   const absSource = resolveInRepo(repoRoot, source);
   const absTarget = resolveInRepo(repoRoot, target);
+  if (!existsSync(absTarget)) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          target,
+          error: `No se encontró el archivo destino: ${target}`,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
   const sourceDir = dirname(absSource);
   const targetDir = dirname(absTarget);
   const authorizedAbsRoots = rootsRaw
@@ -973,6 +1205,7 @@ async function cmdFixLinks(flags: Record<string, string | boolean>) {
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
+  let inMdxImportExport = false;
 
   const updatedLines = lines.map((line, idx) => {
     const fenceMatch = line.match(/^(\s*)(`{3,}|~{3,})/);
@@ -993,13 +1226,18 @@ async function cmdFixLinks(flags: Record<string, string | boolean>) {
       return line;
     }
 
-    const mdxImportMatch = line.match(
-      /^(\s*import\s+[\s\S]+?\s+from\s+)(["'])(\.\.?\/[^"']+)\2(.*)$/,
-    );
-    if (mdxImportMatch) {
-      const [, prefix, quote, rawPath, suffix] = mdxImportMatch;
-      const ext = extname(splitHrefParts(rawPath).pathPart).toLowerCase();
-      if (ASSET_EXTS.has(ext)) {
+    const trimmed = line.trim();
+    if (/^(?:import|export)\s+/.test(trimmed)) {
+      inMdxImportExport = true;
+    }
+
+    if (inMdxImportExport) {
+      const mdxFromMatch = line.match(
+        /^(.*?\bfrom\s+)(["'])(\.\.?\/[^"']+)\2(.*)$/,
+      );
+      if (mdxFromMatch) {
+        inMdxImportExport = false;
+        const [, prefix, quote, rawPath, suffix] = mdxFromMatch;
         const finalHref = recalculateHref(
           rawPath,
           sourceDir,
@@ -1015,6 +1253,10 @@ async function cmdFixLinks(flags: Record<string, string | boolean>) {
           });
           return `${prefix}${quote}${finalHref}${quote}${suffix}`;
         }
+        return line;
+      }
+      if (trimmed.endsWith(";") || /^import\s+["'][^"']+["'];?$/.test(trimmed)) {
+        inMdxImportExport = false;
       }
       return line;
     }
@@ -1139,29 +1381,48 @@ async function cmdFixLinks(flags: Record<string, string | boolean>) {
   );
 }
 
-// --- Subcomando 4: verify (código ejecutable + MDX + DNT + Evitar + rutas batch-aware) ---
+// --- Subcomando 5: verify (código ejecutable + MDX + frontmatter + DNT + Evitar + rutas batch-aware) ---
 
-async function cmdVerify(flags: Record<string, string | boolean>) {
-  const repoRoot = resolve(String(flags.repo || process.cwd()));
-  const source = String(flags.source || "");
-  const target = String(flags.target || "");
-  const glossary = resolveInRepo(
+async function verifyPair(params: {
+  repoRoot: string;
+  source: string;
+  target: string;
+  glossary: string;
+  allowCommentDiff: boolean;
+  strictGlossary: boolean;
+  rootsRaw: string;
+}): Promise<{
+  ok: boolean;
+  source: string;
+  target: string;
+  errors: string[];
+  warnings: string[];
+}> {
+  const {
     repoRoot,
-    String(flags.glossary || DEFAULT_GLOSSARY),
-  );
-  const allowCommentDiff = Boolean(flags["allow-comment-diff"]);
-  const strictGlossary = Boolean(flags["strict-glossary"]);
-  const rootsRaw = String(flags.roots || "");
-
-  if (!source || !target) {
-    console.error(
-      "Uso: bun run scripts/translate-tools.ts verify --source docs/a.md --target en/docs/a.md [--repo .] [--glossary GLOSSARY.md] [--roots docs] [--allow-comment-diff] [--strict-glossary]",
-    );
-    process.exit(1);
-  }
+    source,
+    target,
+    glossary,
+    allowCommentDiff,
+    strictGlossary,
+    rootsRaw,
+  } = params;
 
   const absSource = resolveInRepo(repoRoot, source);
   const absTarget = resolveInRepo(repoRoot, target);
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!existsSync(absSource)) {
+    errors.push(`No se encontró el archivo origen: ${source}`);
+  }
+  if (!existsSync(absTarget)) {
+    errors.push(`No se encontró el archivo destino: ${target}`);
+  }
+  if (errors.length > 0) {
+    return { ok: false, source, target, errors, warnings };
+  }
+
   const sourceDir = dirname(absSource);
   const targetDir = dirname(absTarget);
   const authorizedAbsRoots = rootsRaw
@@ -1172,12 +1433,13 @@ async function cmdVerify(flags: Record<string, string | boolean>) {
 
   const srcText = await Bun.file(absSource).text();
   const tgtText = await Bun.file(absTarget).text();
-  const errors: string[] = [];
-  const warnings: string[] = [];
 
   // 1. Bloques de código
   const srcFenced = extractFencedCodeBlocks(srcText);
   const tgtFenced = extractFencedCodeBlocks(tgtText);
+  if (srcFenced.unclosedFence) {
+    errors.push("El archivo origen tiene un bloque de código cercado sin cerrar.");
+  }
   if (tgtFenced.unclosedFence) {
     errors.push("El archivo destino tiene un bloque de código cercado sin cerrar.");
   }
@@ -1202,8 +1464,8 @@ async function cmdVerify(flags: Record<string, string | boolean>) {
         continue;
       }
 
-      const srcExec = extractExecutableSignature(srcBlock);
-      const tgtExec = extractExecutableSignature(tgtBlock);
+      const srcExec = extractExecutableSignature(srcBlock, true);
+      const tgtExec = extractExecutableSignature(tgtBlock, true);
 
       if (srcExec.style === "unknown") {
         errors.push(
@@ -1243,7 +1505,7 @@ async function cmdVerify(flags: Record<string, string | boolean>) {
     }
   }
 
-  // 3. Claves de frontmatter
+  // 3. Claves y valores protegidos de frontmatter
   const srcKeys = extractFrontmatterKeys(srcText);
   const tgtKeys = extractFrontmatterKeys(tgtText);
   if (JSON.stringify(srcKeys) !== JSON.stringify(tgtKeys)) {
@@ -1251,11 +1513,25 @@ async function cmdVerify(flags: Record<string, string | boolean>) {
       `Claves de frontmatter distintas: origen=[${srcKeys.join(", ")}] vs destino=[${tgtKeys.join(", ")}]`,
     );
   }
+  const srcProtected = extractFrontmatterProtectedValues(srcText);
+  const tgtProtected = extractFrontmatterProtectedValues(tgtText);
+  for (const [k, srcVal] of Object.entries(srcProtected)) {
+    if (k in tgtProtected && tgtProtected[k] !== srcVal) {
+      errors.push(
+        `Valor protegido de frontmatter "${k}" alterado: origen="${srcVal}" vs destino="${tgtProtected[k]}"`,
+      );
+    }
+  }
 
   // 4. Reglas de GLOSSARY.md (DNT y términos prohibidos "Evitar")
   const { dntTerms, forbiddenTerms } = await extractGlossaryRules(glossary);
+  const srcDntSurface = stripDntSearchSurface(srcText);
+  const tgtDntSurface = stripDntSearchSurface(tgtText);
   for (const term of dntTerms) {
-    if (containsTerm(srcText, term) && !containsTerm(tgtText, term)) {
+    if (
+      containsTerm(srcDntSurface, term) &&
+      !containsTerm(tgtDntSurface, term)
+    ) {
       errors.push(`Término DNT ausente o alterado en destino: "${term}"`);
     }
   }
@@ -1291,11 +1567,85 @@ async function cmdVerify(flags: Record<string, string | boolean>) {
     );
   }
 
-  const ok = errors.length === 0;
-  console.log(
-    JSON.stringify({ ok, source, target, errors, warnings }, null, 2),
+  return { ok: errors.length === 0, source, target, errors, warnings };
+}
+
+async function cmdVerify(flags: Record<string, string | boolean>) {
+  const repoRoot = resolve(String(flags.repo || process.cwd()));
+  const source = String(flags.source || "");
+  const target = String(flags.target || "");
+  const all = Boolean(flags.all);
+  const glossary = resolveInRepo(
+    repoRoot,
+    String(flags.glossary || DEFAULT_GLOSSARY),
   );
-  if (!ok) process.exit(2);
+  const manifestPath = resolveInRepo(
+    repoRoot,
+    String(flags.manifest || MANIFEST_FILE),
+  );
+  const allowCommentDiff = Boolean(flags["allow-comment-diff"]);
+  const strictGlossary = Boolean(flags["strict-glossary"]);
+  const rootsRaw = String(flags.roots || "");
+
+  if (all) {
+    const manifest = await loadManifest(manifestPath);
+    const pairs: Array<{ source: string; target: string }> = [];
+    for (const [srcRel, entry] of Object.entries(manifest.files)) {
+      if (entry.enPath) pairs.push({ source: srcRel, target: entry.enPath });
+      if (entry.esPath) pairs.push({ source: srcRel, target: entry.esPath });
+    }
+    const results = [];
+    for (const pair of pairs) {
+      results.push(
+        await verifyPair({
+          repoRoot,
+          source: pair.source,
+          target: pair.target,
+          glossary,
+          allowCommentDiff,
+          strictGlossary,
+          rootsRaw,
+        }),
+      );
+    }
+    const failed = results.filter((r) => !r.ok).length;
+    const ok = failed === 0;
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          mode: "BATCH",
+          total: results.length,
+          passed: results.length - failed,
+          failed,
+          results,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!ok) process.exit(2);
+    return;
+  }
+
+  if (!source || !target) {
+    console.error(
+      "Uso: bun run scripts/translate-tools.ts verify --source docs/a.md --target en/docs/a.md [--repo .] [--glossary GLOSSARY.md] [--roots docs] [--allow-comment-diff] [--strict-glossary]\n       bun run scripts/translate-tools.ts verify --all [--repo .] [--manifest .translate-manifest.json] [--glossary GLOSSARY.md] [--roots docs]",
+    );
+    process.exit(1);
+  }
+
+  const result = await verifyPair({
+    repoRoot,
+    source,
+    target,
+    glossary,
+    allowCommentDiff,
+    strictGlossary,
+    rootsRaw,
+  });
+  console.log(JSON.stringify(result, null, 2));
+  if (!result.ok) process.exit(2);
 }
 
 // --- Subcomando 5: update-manifest ---
@@ -1320,6 +1670,20 @@ async function cmdUpdateManifest(flags: Record<string, string | boolean>) {
   }
 
   const absSource = resolveInRepo(repoRoot, source);
+  if (!existsSync(absSource)) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          source,
+          error: `No se encontró el archivo origen: ${source}`,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
   const relSource = toPosix(relative(repoRoot, absSource));
   const manifest = await loadManifest(manifestPath);
 
@@ -1367,12 +1731,54 @@ async function cmdUpdateManifest(flags: Record<string, string | boolean>) {
 
 // --- Entrypoint ---
 
+function printCliHelp() {
+  console.log(
+    [
+      "Uso: bun run scripts/translate-tools.ts <comando> [opciones]",
+      "",
+      "Comandos:",
+      "  check-gitignore   Verifica o escribe exclusiones en .gitignore",
+      "  init-glossary     Crea GLOSSARY.md desde la plantilla base",
+      "  plan              Detecta i18n, cambios en GLOSSARY.md y archivos pendientes",
+      "  fix-links         Recalcula rutas relativas en el archivo destino",
+      "  verify            Valida código, MDX, frontmatter, glosario y enlaces (--all para lote)",
+      "  update-manifest   Registra hashes SHA-256 en .translate-manifest.json",
+      "",
+      "Opciones globales:",
+      "  -h, --help        Muestra esta ayuda",
+      "  -v, --version     Muestra la versión del CLI",
+    ].join("\n"),
+  );
+}
+
+async function getCliVersion(): Promise<string> {
+  const pkgPath = resolve(import.meta.dir, "../package.json");
+  if (existsSync(pkgPath)) {
+    const pkg = (await Bun.file(pkgPath).json()) as { version?: string };
+    if (pkg.version) return pkg.version;
+  }
+  return "1.0.0";
+}
+
 if (import.meta.main) {
   const { command, flags } = parseArgs(Bun.argv.slice(2));
+
+  if (flags.version) {
+    console.log(await getCliVersion());
+    process.exit(0);
+  }
+
+  if (flags.help || (!command && Object.keys(flags).length === 0)) {
+    printCliHelp();
+    process.exit(0);
+  }
 
   switch (command) {
     case "check-gitignore":
       await cmdCheckGitignore(flags);
+      break;
+    case "init-glossary":
+      await cmdInitGlossary(flags);
       break;
     case "plan":
       await cmdPlan(flags);
@@ -1388,7 +1794,7 @@ if (import.meta.main) {
       break;
     default:
       console.error(
-        "Comandos disponibles: check-gitignore | plan | fix-links | verify | update-manifest",
+        "Comandos disponibles: check-gitignore | init-glossary | plan | fix-links | verify | update-manifest",
       );
       process.exit(1);
   }

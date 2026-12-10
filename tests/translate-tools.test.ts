@@ -263,4 +263,257 @@ describe("translate-tools CLI", () => {
       true,
     );
   });
+
+  test("supports --help, --version, init-glossary, and structured JSON errors", () => {
+    const helpRes = runCli(["--help"]);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain("init-glossary");
+
+    const verRes = runCli(["--version"]);
+    expect(verRes.exitCode).toBe(0);
+    expect(verRes.stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/);
+
+    const repo = createTempRepo();
+    const init1 = runCli(["init-glossary", "--repo", repo]);
+    expect(init1.exitCode).toBe(0);
+    expect(JSON.parse(init1.stdout).mode).toBe("CREATED");
+
+    const init2 = runCli(["init-glossary", "--repo", repo]);
+    expect(init2.exitCode).toBe(2);
+    expect(JSON.parse(init2.stdout).skipped).toBe(true);
+
+    const init3 = runCli(["init-glossary", "--repo", repo, "--force"]);
+    expect(init3.exitCode).toBe(0);
+    expect(JSON.parse(init3.stdout).mode).toBe("OVERWRITTEN");
+
+    const missingTarget = runCli([
+      "fix-links",
+      "--repo",
+      repo,
+      "--source",
+      "docs/missing.md",
+      "--target",
+      "en/docs/missing.md",
+    ]);
+    expect(missingTarget.exitCode).toBe(1);
+    expect(JSON.parse(missingTarget.stdout).ok).toBe(false);
+  });
+
+  test("plan excludes en/es on root scan and detects TARGET_MODIFIED and TARGET_MISSING", () => {
+    const repo = createTempRepo();
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    mkdirSync(join(repo, "en/docs"), { recursive: true });
+    writeFileSync(join(repo, "astro.config.mjs"), "export default {};\n");
+    writeFileSync(join(repo, "docs/guide.md"), "# Guía\n");
+    writeFileSync(join(repo, "en/docs/guide.md"), "# Guide\n");
+
+    runCli([
+      "update-manifest",
+      "--repo",
+      repo,
+      "--source",
+      "docs/guide.md",
+      "--en",
+      "en/docs/guide.md",
+    ]);
+
+    // Scanning "." should NOT treat en/docs/guide.md as NEW
+    const planOk = runCli(["plan", "--repo", repo, "--roots", "."]);
+    expect(planOk.exitCode).toBe(0);
+    const jsonOk = JSON.parse(planOk.stdout);
+    expect(jsonOk.total).toBe(1);
+    expect(jsonOk.pending).toEqual([]);
+    expect(jsonOk.i18nSuggestions["astro.config.mjs"]).toBeDefined();
+
+    // Manual edit to target -> TARGET_MODIFIED
+    writeFileSync(join(repo, "en/docs/guide.md"), "# Guide edited\n");
+    const planMod = runCli(["plan", "--repo", repo, "--roots", "docs"]);
+    expect(JSON.parse(planMod.stdout).pending).toEqual([
+      {
+        file: "docs/guide.md",
+        status: "TARGET_MODIFIED",
+        detail: "Traducción editada manualmente en en/docs/guide.md",
+      },
+    ]);
+
+    // Deleted target -> TARGET_MISSING
+    rmSync(join(repo, "en/docs/guide.md"));
+    const planMissing = runCli(["plan", "--repo", repo, "--roots", "docs"]);
+    expect(JSON.parse(planMissing.stdout).pending).toEqual([
+      {
+        file: "docs/guide.md",
+        status: "TARGET_MISSING",
+        detail: "Falta traducción registrada en en/docs/guide.md",
+      },
+    ]);
+  });
+
+  test("fix-links recalculates multiline MDX component imports and assets with query/hash", async () => {
+    const repo = createTempRepo();
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    mkdirSync(join(repo, "components"), { recursive: true });
+    mkdirSync(join(repo, "assets"), { recursive: true });
+    mkdirSync(join(repo, "en/docs"), { recursive: true });
+
+    writeFileSync(join(repo, "components/Card.tsx"), "export const Card = () => null;\n");
+    writeFileSync(join(repo, "assets/diagram.svg"), "<svg/>\n");
+    writeFileSync(join(repo, "docs/page.mdx"), "# Page\n");
+    writeFileSync(
+      join(repo, "en/docs/page.mdx"),
+      [
+        "import {",
+        "  Card,",
+        "  Badge",
+        "} from '../components/Card.tsx';",
+        "",
+        "![Diagram](../assets/diagram.svg?v=2#top)",
+      ].join("\n"),
+    );
+
+    const res = runCli([
+      "fix-links",
+      "--repo",
+      repo,
+      "--source",
+      "docs/page.mdx",
+      "--target",
+      "en/docs/page.mdx",
+      "--roots",
+      "docs",
+      "--write",
+    ]);
+    expect(res.exitCode).toBe(0);
+    const json = JSON.parse(res.stdout);
+    expect(json.changesCount).toBe(2);
+
+    const updated = await Bun.file(join(repo, "en/docs/page.mdx")).text();
+    expect(updated).toContain("} from '../../components/Card.tsx';");
+    expect(updated).toContain("![Diagram](../../assets/diagram.svg?v=2#top)");
+  });
+
+  test("verify checks protected frontmatter values, fence title, DNT with dots, Evitar with slash, unclosedFence, and --all batch", () => {
+    const repo = createTempRepo();
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    mkdirSync(join(repo, "en/docs"), { recursive: true });
+
+    writeFileSync(
+      join(repo, "GLOSSARY.md"),
+      [
+        "## Términos DNT",
+        "| Término | Categoría |",
+        "| --- | --- |",
+        "| `Next.js` | Framework |",
+        "",
+        "## Mapeo Terminológico",
+        "| Español | en-US | en-GB | Evitar | Notas |",
+        "| --- | --- | --- | --- | --- |",
+        "| entrada/salida | I/O | I/O | `input/output` | Usar I/O |",
+      ].join("\n"),
+    );
+
+    writeFileSync(
+      join(repo, "docs/doc.md"),
+      [
+        "---",
+        "id: my-doc",
+        "slug: /my-doc",
+        "title: Guía",
+        "---",
+        "Usa Next.js para entrada/salida.",
+        "",
+        '```sql title="Consulta"',
+        "-- comentario",
+        "SELECT 1;",
+        "```",
+      ].join("\n"),
+    );
+
+    // Valid translation with translated fence title & SQL comment
+    writeFileSync(
+      join(repo, "en/docs/doc.md"),
+      [
+        "---",
+        "id: my-doc",
+        "slug: /my-doc",
+        "title: Guide",
+        "---",
+        "Use Next.js for I/O.",
+        "",
+        '```sql title="Query"',
+        "-- comment",
+        "SELECT 1;",
+        "```",
+      ].join("\n"),
+    );
+
+    const okRes = runCli([
+      "verify",
+      "--repo",
+      repo,
+      "--source",
+      "docs/doc.md",
+      "--target",
+      "en/docs/doc.md",
+      "--roots",
+      "docs",
+      "--allow-comment-diff",
+    ]);
+    expect(okRes.exitCode).toBe(0);
+
+    // Update manifest and test verify --all
+    runCli([
+      "update-manifest",
+      "--repo",
+      repo,
+      "--source",
+      "docs/doc.md",
+      "--en",
+      "en/docs/doc.md",
+    ]);
+    const batchOk = runCli([
+      "verify",
+      "--repo",
+      repo,
+      "--all",
+      "--roots",
+      "docs",
+      "--allow-comment-diff",
+    ]);
+    expect(batchOk.exitCode).toBe(0);
+    expect(JSON.parse(batchOk.stdout).passed).toBe(1);
+
+    // Alter protected frontmatter + use forbidden 'input/output' + unclosed fence
+    writeFileSync(
+      join(repo, "en/docs/doc.md"),
+      [
+        "---",
+        "id: altered-id",
+        "slug: /my-doc",
+        "title: Guide",
+        "---",
+        "Use Next.js for input/output.",
+        "",
+        "```sql",
+        "SELECT 1;",
+      ].join("\n"),
+    );
+
+    const failRes = runCli([
+      "verify",
+      "--repo",
+      repo,
+      "--source",
+      "docs/doc.md",
+      "--target",
+      "en/docs/doc.md",
+      "--roots",
+      "docs",
+      "--strict-glossary",
+    ]);
+    expect(failRes.exitCode).toBe(2);
+    const failJson = JSON.parse(failRes.stdout);
+    expect(failJson.errors.some((e: string) => e.includes('frontmatter "id"'))).toBe(true);
+    expect(failJson.errors.some((e: string) => e.includes("sin cerrar"))).toBe(true);
+    expect(failJson.errors.some((e: string) => e.includes("input/output"))).toBe(true);
+  });
 });
